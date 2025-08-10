@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Multi-Timer PWA</title>
+<link rel="manifest" href="data:application/manifest+json,{&quot;name&quot;:&quot;Multi Timer&quot;,&quot;short_name&quot;:&quot;Timers&quot;,&quot;start_url&quot;:&quot;.&quot;,&quot;display&quot;:&quot;standalone&quot;,&quot;background_color&quot;:&quot;#0f1115&quot;,&quot;theme_color&quot;:&quot;#0f1115&quot;,&quot;icons&quot;:[]}" />
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register(URL.createObjectURL(new Blob([`
+    self.addEventListener('install', e => e.waitUntil(caches.open('multi-timer').then(c => c.addAll(['./']))));
+    self.addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(r => r || fetch(e.request))));
+  `], { type: 'application/javascript' })));
+}
+</script>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+html { background: linear-gradient(135deg,#0f1115,#1b1f27); color: #e6e6e6; font-family: 'Inter', sans-serif; }
+.timer-card { transition: all 0.3s ease; background: rgba(23,26,33,0.85); border-radius: 1rem; box-shadow: 0 4px 15px rgba(0,0,0,0.4); }
+.collapsed .card-body { display: none; }
+.zoomable * { transition: font-size 0.2s ease; }
+</style>
+</head>
+<body class="p-4 zoomable">
+<div class="flex justify-between items-center mb-4">
+  <h1 class="text-3xl font-bold">Multi-Timer</h1>
+  <button id="addTimer" class="px-4 py-2 rounded bg-blue-500 hover:bg-blue-600 text-white shadow">Add Timer</button>
+</div>
+<div id="timers" class="space-y-4"></div>
+
+<script>
+const storageKey = 'multiTimerState';
+let scaleFactor = 1;
+let voice = null;
+window.speechSynthesis.onvoiceschanged = () => {
+  const voices = speechSynthesis.getVoices();
+  voice = voices.find(v => v.name.includes('Google US English')) || voices[0];
+};
+
+function speak(text) {
+  if (!voice) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.voice = voice;
+  u.rate = 1;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+function saveState() {
+  const timers = [...document.querySelectorAll('.timer-card')].map(card => ({
+    task: card.querySelector('.task-name').value,
+    original: parseInt(card.dataset.original,10) || 0
+  }));
+  localStorage.setItem(storageKey, JSON.stringify(timers));
+}
+
+function loadState() {
+  try { return JSON.parse(localStorage.getItem(storageKey)) || []; } catch { return []; }
+}
+
+function formatTime(sec) {
+  sec = Math.max(0, sec);
+  const m = Math.floor(sec/60), s = sec%60;
+  return (m>0?`${m}:${s.toString().padStart(2,'0')}`:`0:${s.toString().padStart(2,'0')}`);
+}
+
+function buildCard(state={task:'', original:0}) {
+  let totalSec = state.original;
+  let endTime = null, running = false, schedule = [];
+  const card = document.createElement('div');
+  card.className = 'timer-card p-4';
+  card.dataset.original = state.original;
+  card.innerHTML = `
+    <div class="flex justify-between items-center mb-2">
+      <div class="flex items-center space-x-2">
+        <button class="toggle text-lg">▼</button>
+        <span>Task</span>
+        <input class="task-name bg-transparent border-b border-gray-500 focus:outline-none" value="${state.task}">
+      </div>
+      <div class="flex items-center space-x-2">
+        <span class="time-display text-xl font-bold">${formatTime(totalSec)}</span>
+        <button class="remove px-2 py-1 bg-red-500 hover:bg-red-600 rounded text-white">Remove</button>
+      </div>
+    </div>
+    <div class="card-body space-y-2">
+      <div class="flex space-x-2">
+        <button class="quick px-2 py-1 bg-gray-700 rounded" data-sec="5">+5s</button>
+        <button class="quick px-2 py-1 bg-gray-700 rounded" data-sec="30">+30s</button>
+        <button class="quick px-2 py-1 bg-gray-700 rounded" data-sec="60">+1m</button>
+        <button class="quick px-2 py-1 bg-gray-700 rounded" data-sec="300">+5m</button>
+      </div>
+      <div class="flex items-center space-x-2">
+        <input type="number" class="min-set w-16 bg-gray-800 p-1 rounded" placeholder="Min">
+        <input type="number" class="sec-set w-16 bg-gray-800 p-1 rounded" placeholder="Sec">
+        <button class="set-time px-3 py-1 bg-gray-700 rounded">Set</button>
+      </div>
+      <div class="flex space-x-2">
+        <button class="start px-3 py-1 bg-blue-500 hover:bg-blue-600 rounded text-white">Start</button>
+        <button class="pause px-3 py-1 bg-gray-600 rounded text-white" disabled>Pause</button>
+        <button class="reset px-3 py-1 bg-gray-600 rounded text-white" disabled>Reset</button>
+      </div>
+    </div>
+  `;
+  const timeDisplay = card.querySelector('.time-display');
+  function updateDisplay(sec) { timeDisplay.textContent = formatTime(sec); }
+  function remaining() { return running ? Math.max(0, Math.round(endTime - Date.now()/1000)) : totalSec; }
+
+  function buildSchedule() {
+    schedule = [];
+    if (!running) return;
+    const rem = remaining();
+    if (remaining <= 0) {
+      clearInterval(timer.interval);
+      timer.running = false;
+      timer.remaining = timer.originalSeconds; // restore original time
+      updateUI();
+      speak(`${taskName}: Time's up`);
+    }
+    else {
+        const now = Date.now()/1000;
+        for (let m = Math.floor(rem/60); m > 0; m--) {
+          schedule.push([endTime - m*60, `${card.querySelector('.task-name').value}: ${m} minute${m!==1?'s':''} remaining`]);
+        }
+        [50, 40, 30, 20].forEach(mark => {
+          if (rem > mark) {
+            schedule.push([
+              endTime - mark,
+              `${card.querySelector('.task-name').value}: ${mark} seconds remaining`
+            ]);
+          }
+        });
+        for (let s = 9; s >= 1; s--) {
+          schedule.push([endTime - s, s.toString()]);
+        }
+        schedule.sort((a,b)=>a[0]-b[0]);
+    }
+  }
+
+  function tick() {
+    const rem = remaining();
+    updateDisplay(rem);
+    const now = Date.now()/1000;
+    while(schedule.length && schedule[0][0] <= now) {
+      const [, phrase] = schedule.shift();
+      speak(phrase);
+    }
+    if (running && rem <= 0) {
+      running = false;
+      speak(`${card.querySelector('.task-name').value}: Time's up`);
+    }
+    requestAnimationFrame(tick);
+  }
+  tick();
+
+  card.querySelector('.toggle').onclick = () => card.classList.toggle('collapsed');
+  card.querySelector('.remove').onclick = () => { card.remove(); saveState(); };
+  card.querySelector('.task-name').onchange = saveState;
+  card.querySelectorAll('.quick').forEach(btn=>btn.onclick=()=>{
+    totalSec += parseInt(btn.dataset.sec);
+    if (!running) { card.dataset.original = totalSec; saveState(); }
+    else { endTime += parseInt(btn.dataset.sec); buildSchedule(); }
+  });
+  card.querySelector('.set-time').onclick = () => {
+    const mins = parseInt(card.querySelector('.min-set').value)||0;
+    const secs = parseInt(card.querySelector('.sec-set').value)||0;
+    totalSec = mins*60+secs;
+    card.dataset.original = totalSec; saveState(); updateDisplay(totalSec);
+  };
+  card.querySelector('.start').onclick = () => {
+    if (totalSec <= 0 && !running) return;
+    endTime = Date.now()/1000 + (running?remaining():totalSec);
+    running = true;
+    buildSchedule();
+    card.querySelector('.pause').disabled = false;
+    card.querySelector('.reset').disabled = false;
+    card.querySelector('.start').disabled = true;
+  };
+  card.querySelector('.pause').onclick = () => {
+    totalSec = remaining();
+    running = false;
+    card.querySelector('.start').disabled = false;
+    card.querySelector('.pause').disabled = true;
+  };
+  card.querySelector('.reset').onclick = () => {
+    running = false;
+    totalSec = parseInt(card.dataset.original);
+    updateDisplay(totalSec);
+    card.querySelector('.start').disabled = false;
+    card.querySelector('.pause').disabled = true;
+  };
+  return card;
+}
+
+document.getElementById('addTimer').onclick = () => {
+  const card = buildCard();
+  document.getElementById('timers').appendChild(card);
+  saveState();
+};
+
+loadState().forEach(st => document.getElementById('timers').appendChild(buildCard(st)));
+if (!loadState().length) document.getElementById('addTimer').click();
+
+document.addEventListener('keydown', e=>{
+  if (e.key==='+' || e.key==='=') { scaleFactor += 0.1; document.body.style.fontSize = `${scaleFactor}em`; }
+  if (e.key==='-') { scaleFactor = Math.max(0.5, scaleFactor-0.1); document.body.style.fontSize = `${scaleFactor}em`; }
+});
+</script>
+</body>
+</html>
+
